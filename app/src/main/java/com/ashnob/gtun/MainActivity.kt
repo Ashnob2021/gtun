@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
     private lateinit var store: Store
@@ -26,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var quotaBar: ProgressBar
     private lateinit var quotaText: TextView
     private lateinit var statsText: TextView
+    private lateinit var logView: TextView
     private lateinit var relaysBox: LinearLayout
     private lateinit var keyField: EditText
     private val relayFields = mutableListOf<EditText>()
@@ -99,7 +101,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             addView(text("gtun", 26f, dark, true))
-            addView(text("v0.1.0 · emergency proxy", 12f, gray))
+            addView(text("v0.1.1 · emergency proxy", 12f, gray))
         }
         header.addView(logo); header.addView(titles)
         root.addView(header)
@@ -126,7 +128,7 @@ class MainActivity : Activity() {
         subView = text("gtun profile · Local proxy · SOCKS5\n127.0.0.1:1080", 13f, gray).apply { setLineSpacing(0f, 1.4f) }
         status.addView(subView)
         connectBtn = Button(this).apply {
-            text = "▶  Connect"
+            text = "Connect"
             textSize = 16f
             setTextColor(Color.WHITE)
             isAllCaps = false
@@ -135,6 +137,8 @@ class MainActivity : Activity() {
             setOnClickListener { toggle() }
         }
         status.addView(connectBtn)
+        logView = text("", 13f, Color.parseColor("#DC2626"), true).apply { setPadding(0, dp(10), 0, 0) }
+        status.addView(logView)
 
         val quota = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -161,7 +165,7 @@ class MainActivity : Activity() {
 
         // Mode card (proxy only)
         val mode = card()
-        mode.addView(text("⏻  Connection mode", 16f, dark, true))
+        mode.addView(text("Connection mode", 16f, dark, true))
         val proxyBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -197,18 +201,35 @@ class MainActivity : Activity() {
         store.key = keyField.text.toString().trim()
     }
 
+    private fun fail(msg: String) {
+        GtState.status = GtStatus.ERROR
+        GtState.message = msg
+        refresh()
+        logView.text = msg
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
     private fun toggle() {
-        if (GtState.status == GtStatus.CONNECTED || GtState.status == GtStatus.CONNECTING) {
-            GtService.stop(this)
-        } else {
-            saveSettings()
-            if (store.relays.isEmpty() || store.key.isEmpty()) {
-                GtState.status = GtStatus.ERROR
-                GtState.message = "Add a relay URL and key first"
-                refresh()
+        try {
+            if (GtState.status == GtStatus.CONNECTED || GtState.status == GtStatus.CONNECTING) {
+                logView.text = "Stopping..."
+                GtService.stop(this)
                 return
             }
+            val relays = relayFields.map { it.text.toString().trim() }.filter { it.isNotEmpty() }
+            val key = keyField.text.toString().trim()
+            if (relays.isEmpty()) { fail("Relay URL is empty - paste the Apps Script /exec URL in the first field"); return }
+            if (relays.any { !it.startsWith("https://") || it.contains("…") }) { fail("Relay URL looks incomplete - paste the full https://.../exec URL"); return }
+            if (key.isEmpty()) { fail("Key is empty - paste the key in the second field"); return }
+            saveSettings()
+            logView.setTextColor(gray)
+            logView.text = "Starting proxy..."
+            GtState.status = GtStatus.CONNECTING
+            GtState.message = ""
+            refresh()
             GtService.start(this)
+        } catch (e: Exception) {
+            fail("Could not start: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -218,23 +239,24 @@ class MainActivity : Activity() {
             GtStatus.READY -> {
                 statusView.text = "Ready"; statusView.setTextColor(dark)
                 subView.text = "gtun profile · Local proxy · SOCKS5\n127.0.0.1:1080"
-                connectBtn.text = "▶  Connect"
+                connectBtn.text = "Connect"
             }
             GtStatus.CONNECTING -> {
                 statusView.text = "Connecting…"; statusView.setTextColor(dark)
                 subView.text = "Testing the tunnel with a real fetch…"
-                connectBtn.text = "■  Stop"
+                connectBtn.text = "Stop"
             }
             GtStatus.CONNECTED -> {
                 statusView.text = "Connected"; statusView.setTextColor(green)
                 val lat = if (GtState.latencyMs >= 0) " · test ${GtState.latencyMs} ms" else ""
                 subView.text = "SOCKS5 127.0.0.1:1080$lat"
-                connectBtn.text = "■  Disconnect"
+                connectBtn.text = "Disconnect"
             }
             GtStatus.ERROR -> {
                 statusView.text = "Error"; statusView.setTextColor(Color.parseColor("#DC2626"))
                 subView.text = GtState.message.ifEmpty { "Something went wrong" }
-                connectBtn.text = "▶  Connect"
+                if (::logView.isInitialized) { logView.setTextColor(Color.parseColor("#DC2626")); logView.text = subView.text }
+                connectBtn.text = "Connect"
             }
         }
         val calls = store.callsToday()
