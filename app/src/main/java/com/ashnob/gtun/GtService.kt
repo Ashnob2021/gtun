@@ -35,7 +35,15 @@ class GtService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIF_ID, notification("Connecting…"))
+        try {
+            startForeground(NOTIF_ID, notification("Connecting..."))
+        } catch (e: Exception) {
+            GtState.status = GtStatus.ERROR
+            GtState.message = "Foreground service failed: ${e.javaClass.simpleName}: ${e.message}"
+            GtState.notifyChange()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         GtState.status = GtStatus.CONNECTING
         GtState.message = ""
         GtState.latencyMs = -1
