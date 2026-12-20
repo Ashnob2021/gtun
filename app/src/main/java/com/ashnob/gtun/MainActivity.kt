@@ -101,7 +101,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             addView(text("gtun", 26f, dark, true))
-            addView(text("v0.1.1 · emergency proxy", 12f, gray))
+            addView(text("v0.1.3 · emergency proxy", 12f, gray))
         }
         header.addView(logo); header.addView(titles)
         root.addView(header)
@@ -265,6 +265,6 @@ class MainActivity : Activity() {
         val level = when { pct < 50 -> "Normal"; pct < 85 -> "High"; else -> "Critical" }
         quotaText.text = "$level · $pct%   ·   ${"%,d".format(calls)} / 20,000 calls"
         val avg = if (GtState.avgRtMs >= 0) "${GtState.avgRtMs} ms" else "—"
-        statsText.text = "Avg round trip: $avg · Connections: ${GtState.connections} · Session calls: ${GtState.callsSession}"
+        statsText.text = "Avg round trip: $avg · Connections: ${GtState.connections} · Session calls: ${GtState.callsSession} · ${GtState.callsPerMin()} calls/min"
     }
 }

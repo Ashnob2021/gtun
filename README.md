@@ -11,8 +11,13 @@ messaging still works.
 - Enter your relay URL(s) and key in the app. Nothing is embedded.
 - Multiple relays round-robin to spread the Apps Script quota
   (20,000 UrlFetch calls/day per Google account).
-- K=8 overlapping relay calls, per-connection sequence numbers,
-  adaptive polling to save quota.
+- Relay-call concurrency scales with bytes in flight (1-2 calls for light
+  messaging, up to 8 for bulk), per-connection sequence numbers, adaptive
+  polling and small-write coalescing to save quota. The app shows calls/min.
+- APKs are signed with the fixed debug keystore in `app/keystore/` (debug
+  only, public on purpose) so updates install over the previous version.
+  Builds before build-7 used a per-run CI debug key: uninstall once when
+  moving to build-7, after that updates overlay.
 - "Connected" is shown only after a real fetch through the tunnel succeeds.
 - TCP only; UDP/QUIC is not carried.
 

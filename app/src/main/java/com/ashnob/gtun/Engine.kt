@@ -25,10 +25,70 @@ object GtState {
     @Volatile var connections: Int = 0
     @Volatile var callsSession: Int = 0
     @Volatile var avgRtMs: Long = -1
+    private val callTimes = ArrayDeque<Long>()
+    @Synchronized fun recordCall() {
+        val now = System.currentTimeMillis()
+        callTimes.addLast(now)
+        while (callTimes.isNotEmpty() && now - callTimes.first() > 60000) callTimes.removeFirst()
+    }
+    @Synchronized fun callsPerMin(): Int {
+        val now = System.currentTimeMillis()
+        while (callTimes.isNotEmpty() && now - callTimes.first() > 60000) callTimes.removeFirst()
+        return callTimes.size
+    }
     private val listeners = mutableSetOf<() -> Unit>()
     @Synchronized fun addListener(l: () -> Unit) { listeners.add(l) }
     @Synchronized fun removeListener(l: () -> Unit) { listeners.remove(l) }
     fun notifyChange() { synchronized(this) { listeners.toList() }.forEach { try { it() } catch (_: Exception) {} } }
+}
+
+/**
+ * Call-rate policy. Evidence from phone (build-6): ~580 calls in a few
+ * minutes of light use. Cause: "active" (data in last 12s) allowed
+ * min(8, 1+connections) overlapping pollers with a 2s server wait; Telegram
+ * keeps many connections and frequent small data, so 8 pollers cycled at
+ * GAS round-trip speed (~3s) => ~160 calls/min. Concurrency must scale with
+ * actual bytes in flight, not connection count: light traffic needs 1-2
+ * calls in flight, bulk transfer earns the full pool of 8.
+ */
+object PollPolicy {
+    const val BULK_PENDING = 131072
+    const val BULK_DOWN_10S = 262144
+    const val MED_PENDING = 32768
+    const val MED_DOWN_10S = 65536
+
+    fun isBulk(pending: Int, down10s: Int) = pending > BULK_PENDING || down10s > BULK_DOWN_10S
+    fun isMedium(pending: Int, down10s: Int) = pending > MED_PENDING || down10s > MED_DOWN_10S
+
+    /** Total relay calls allowed in flight. */
+    fun maxInFlight(pending: Int, down10s: Int, active: Boolean): Int = when {
+        isBulk(pending, down10s) -> 8
+        isMedium(pending, down10s) -> 4
+        active -> 2
+        else -> 1
+    }
+
+    /** Poll-only (no upload ops) calls allowed in flight. */
+    fun maxPollers(pending: Int, down10s: Int): Int = when {
+        isBulk(pending, down10s) -> 4
+        isMedium(pending, down10s) -> 2
+        else -> 1
+    }
+
+    /** Server long-poll wait (ms) for a poll-only call. */
+    fun pollWaitMs(pending: Int, down10s: Int, active: Boolean, idleStreak: Int): Int = when {
+        isBulk(pending, down10s) -> 2000
+        isMedium(pending, down10s) -> 3000
+        active -> 5000
+        else -> minOf(4000 * (1 shl minOf(idleStreak, 2)), 15000)
+    }
+
+    /** Pause after an empty reply, so pollers do not spin relay calls. */
+    fun emptyPauseMs(pending: Int, down10s: Int): Long = when {
+        isBulk(pending, down10s) -> 350L
+        isMedium(pending, down10s) -> 500L
+        else -> 1000L
+    }
 }
 
 /**
@@ -50,6 +110,9 @@ class Engine(
     private val nextId = AtomicInteger(1)
     private val relayCounter = AtomicInteger(0)
     private val inFlight = AtomicInteger(0)
+    private val pollInFlight = AtomicInteger(0)
+    private val slotLock = Object()
+    private val downEvents = ArrayDeque<Pair<Long, Int>>()
     @Volatile private var lastDataAt = 0L
     private val idleStreak = AtomicInteger(0)
     private val lock = Object()
@@ -134,6 +197,7 @@ class Engine(
                 val r = try { input.read(buf) } catch (_: Exception) { -1 }
                 if (r < 0) break
                 synchronized(cn.pending) { cn.pending.write(buf, 0, r) }
+                lastDataAt = System.currentTimeMillis()
                 synchronized(lock) { lock.notifyAll() }
             }
             cn.closed = true
@@ -185,6 +249,7 @@ class Engine(
                 if (d.isNotEmpty()) {
                     val data = Base64.decode(d, Base64.NO_WRAP)
                     got = true
+                    synchronized(downEvents) { downEvents.addLast(System.currentTimeMillis() to data.size) }
                     try { cn.sock.getOutputStream().write(data); cn.sock.getOutputStream().flush() } catch (_: Exception) {}
                 }
                 if (e.optBoolean("closed", false)) {
@@ -199,21 +264,59 @@ class Engine(
         return got
     }
 
+    private fun downBytes10s(): Int {
+        val cutoff = System.currentTimeMillis() - 10000
+        synchronized(downEvents) {
+            while (downEvents.isNotEmpty() && downEvents.first().first < cutoff) downEvents.removeFirst()
+            return downEvents.sumOf { it.second }
+        }
+    }
+
     private fun batchWorker(idx: Int) {
         while (running.get()) {
+            if (conns.isEmpty()) { synchronized(lock) { lock.wait(500) }; continue }
+            val pending = pendingBytes()
+            val down10s = downBytes10s()
+            val active = System.currentTimeMillis() - lastDataAt < 8000
+            // Reserve a slot atomically BEFORE claiming ops, so workers never
+            // hold upload bytes hostage while waiting, and never overshoot
+            // the cap by all checking inFlight at the same moment.
+            val maxInFlight = PollPolicy.maxInFlight(pending, down10s, active)
+            val reserved = synchronized(slotLock) {
+                if (inFlight.get() >= maxInFlight) false
+                else { inFlight.incrementAndGet(); true }
+            }
+            if (!reserved) { synchronized(lock) { lock.wait(150) }; continue }
             var ops = takeOps()
-            val now = System.currentTimeMillis()
-            val active = now - lastDataAt < 12000
-            if (ops.length() == 0) {
-                if (conns.isEmpty()) { synchronized(lock) { lock.wait(500) }; continue }
-                if (!active && inFlight.get() >= 1) { synchronized(lock) { lock.wait(300) }; continue }
-                if (active && inFlight.get() >= minOf(8, 1 + conns.size)) { Thread.sleep(100); continue }
-                if (pendingBytes() > 0 && idx > 0) { Thread.sleep(50); continue }
-            } else {
-                var n = 0
-                for (i in 0 until ops.length()) n += ops.getJSONObject(i).optString("d", "").length
-                if (n in 1 until 8192 && inFlight.get() == 0) {
-                    Thread.sleep(120)
+            val isPoll = ops.length() == 0
+            if (isPoll) {
+                val pollReserved = synchronized(slotLock) {
+                    if (pollInFlight.get() >= PollPolicy.maxPollers(pending, down10s)) false
+                    else { pollInFlight.incrementAndGet(); true }
+                }
+                if (!pollReserved) {
+                    inFlight.decrementAndGet()
+                    synchronized(lock) { lock.wait(200) }; continue
+                }
+            }
+            if (!isPoll) {
+                idleStreak.set(0)
+                var up = 0; var hasOpen = false
+                for (i in 0 until ops.length()) {
+                    up += ops.getJSONObject(i).optString("d", "").length
+                    if (ops.getJSONObject(i).optBoolean("open", false)) hasOpen = true
+                }
+                // Coalesce small writes: 300ms is noise next to a ~3s GAS
+                // round trip but merges Telegram's small bursts into one
+                // call. Open-only ops wait briefly for the ClientHello that
+                // almost always follows. Bulk uploads go immediately.
+                val coalesceMs = when {
+                    up == 0 && hasOpen -> 150L
+                    up in 1 until 16384 -> 300L
+                    else -> 0L
+                }
+                if (coalesceMs > 0) {
+                    Thread.sleep(coalesceMs)
                     val more = takeOps()
                     for (i in 0 until more.length()) ops.put(more.getJSONObject(i))
                 }
@@ -221,15 +324,17 @@ class Engine(
             var up = 0
             for (i in 0 until ops.length()) up += ops.getJSONObject(i).optString("d", "").length
             val wait = when {
-                ops.length() > 0 -> if (up < 16384) 2500 else 800
-                active -> 2000
-                else -> minOf(4000 * (1 shl minOf(idleStreak.incrementAndGet(), 2)), 15000)
+                ops.length() > 0 -> when {
+                    up > PollPolicy.BULK_PENDING -> 800
+                    up > PollPolicy.MED_PENDING -> 2000
+                    else -> 4000
+                }
+                else -> PollPolicy.pollWaitMs(pending, down10s, active, idleStreak.getAndIncrement())
             }
             val relay = relays[(relayCounter.getAndIncrement() and Int.MAX_VALUE) % relays.size]
-            inFlight.incrementAndGet()
             try {
                 val got = deliver(relayPost(relay, ops, wait))
-                if (!got && ops.length() == 0) Thread.sleep(350L + 120L * idx)
+                if (!got) Thread.sleep(PollPolicy.emptyPauseMs(pendingBytes(), downBytes10s()))
             } catch (e: Exception) {
                 if (GtState.status == GtStatus.CONNECTING) {
                     GtState.status = GtStatus.ERROR
@@ -237,7 +342,10 @@ class Engine(
                     GtState.notifyChange()
                 }
                 Thread.sleep(1000)
-            } finally { inFlight.decrementAndGet() }
+            } finally {
+                inFlight.decrementAndGet()
+                if (isPoll) pollInFlight.decrementAndGet()
+            }
         }
     }
 
@@ -276,6 +384,7 @@ class Engine(
             conn.disconnect()
             onCalls(1)
             GtState.callsSession += 1
+            GtState.recordCall()
             val rt = System.currentTimeMillis() - t0
             rtSum.addAndGet(rt); val n = rtCount.incrementAndGet()
             GtState.avgRtMs = rtSum.get() / n

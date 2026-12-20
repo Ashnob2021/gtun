@@ -9,8 +9,20 @@ android {
         applicationId = "com.ashnob.gtun"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
+    }
+    signingConfigs {
+        // Fixed debug keystore committed to the repo (debug only, public on
+        // purpose): CI runners otherwise generate a fresh debug key per run
+        // and Android refuses to install the new APK over the previous one.
+        getByName("debug") {
+            storeFile = file("keystore/debug.p12")
+            storeType = "PKCS12"
+            storePassword = "android"
+            keyAlias = "gtundebug"
+            keyPassword = "android"
+        }
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
