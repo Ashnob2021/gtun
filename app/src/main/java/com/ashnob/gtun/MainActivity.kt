@@ -1,0 +1,248 @@
+package com.ashnob.gtun
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+
+class MainActivity : Activity() {
+    private lateinit var store: Store
+    private lateinit var statusView: TextView
+    private lateinit var subView: TextView
+    private lateinit var connectBtn: Button
+    private lateinit var quotaBar: ProgressBar
+    private lateinit var quotaText: TextView
+    private lateinit var statsText: TextView
+    private lateinit var relaysBox: LinearLayout
+    private lateinit var keyField: EditText
+    private val relayFields = mutableListOf<EditText>()
+
+    private val green = Color.parseColor("#16A34A")
+    private val dark = Color.parseColor("#111111")
+    private val gray = Color.parseColor("#666666")
+
+    private val listener: () -> Unit = { runOnUiThread { refresh() } }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(this)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        setContentView(buildUi())
+        loadSettings()
+        refresh()
+    }
+
+    override fun onResume() { super.onResume(); GtState.addListener(listener); refresh() }
+    override fun onPause() { GtState.removeListener(listener); super.onPause() }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            setColor(Color.WHITE); cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), Color.parseColor("#E5E7EB"))
+        }
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
+    }
+
+    private fun text(s: String, size: Float, color: Int = dark, bold: Boolean = false) = TextView(this).apply {
+        text = s; textSize = size; setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun field(hint: String, password: Boolean = false) = EditText(this).apply {
+        this.hint = hint
+        textSize = 13f
+        setTextColor(dark)
+        inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor("#F9FAFB")); cornerRadius = dp(10).toFloat()
+            setStroke(dp(1), Color.parseColor("#E5E7EB"))
+        }
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+    }
+
+    private fun buildUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(22), dp(18), dp(22))
+        }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val logo = text("g", 24f, green, true).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE); cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.parseColor("#E5E7EB"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        }
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+            addView(text("gtun", 26f, dark, true))
+            addView(text("v0.1.0 · emergency proxy", 12f, gray))
+        }
+        header.addView(logo); header.addView(titles)
+        root.addView(header)
+
+        // Relay profile card
+        val profile = card()
+        profile.addView(text("Relay profile", 16f, dark, true))
+        profile.addView(text("Google Apps Script relay URL(s) and key. Add more relays to spread the daily quota.", 12f, gray))
+        relaysBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        profile.addView(relaysBox)
+        val addRelay = text("+ Add relay", 14f, green, true).apply {
+            setPadding(0, dp(12), 0, dp(4))
+            setOnClickListener { addRelayField("") }
+        }
+        profile.addView(addRelay)
+        keyField = field("Key", password = true)
+        profile.addView(keyField)
+        root.addView(profile)
+
+        // Status card
+        val status = card()
+        statusView = text("Ready", 32f, dark, true)
+        status.addView(statusView)
+        subView = text("gtun profile · Local proxy · SOCKS5\n127.0.0.1:1080", 13f, gray).apply { setLineSpacing(0f, 1.4f) }
+        status.addView(subView)
+        connectBtn = Button(this).apply {
+            text = "▶  Connect"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            background = GradientDrawable().apply { setColor(green); cornerRadius = dp(28).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(16) }
+            setOnClickListener { toggle() }
+        }
+        status.addView(connectBtn)
+
+        val quota = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F0FDF4")); cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.parseColor("#DCFCE7"))
+            }
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }
+        }
+        quota.addView(text("Relay quota", 15f, Color.parseColor("#166534"), true))
+        quota.addView(text("Calls used today on this phone.", 12f, gray))
+        quotaBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 20000
+            layoutParams = LinearLayout.LayoutParams(-1, dp(10)).apply { topMargin = dp(14); bottomMargin = dp(10) }
+        }
+        quota.addView(quotaBar)
+        quotaText = text("Normal · 0%", 13f, dark, true)
+        quota.addView(quotaText)
+        statsText = text("Latency: — · Connections: 0", 12f, gray).apply { setPadding(0, dp(6), 0, 0) }
+        quota.addView(statsText)
+        status.addView(quota)
+        root.addView(status)
+
+        // Mode card (proxy only)
+        val mode = card()
+        mode.addView(text("⏻  Connection mode", 16f, dark, true))
+        val proxyBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F0FDF4")); cornerRadius = dp(14).toFloat()
+                setStroke(dp(2), green)
+            }
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+        }
+        proxyBox.addView(text("Proxy", 16f, Color.parseColor("#166534"), true))
+        proxyBox.addView(text("SOCKS5 · 127.0.0.1:1080\nPoint v2rayNG (or any SOCKS client) at this address.", 12f, gray))
+        mode.addView(proxyBox)
+        root.addView(mode)
+
+        return ScrollView(this).apply { addView(root) }
+    }
+
+    private fun addRelayField(value: String) {
+        val f = field("https://script.google.com/macros/s/…/exec")
+        f.setText(value)
+        relayFields.add(f)
+        relaysBox.addView(f)
+    }
+
+    private fun loadSettings() {
+        val relays = store.relays
+        if (relays.isEmpty()) addRelayField("") else relays.forEach { addRelayField(it) }
+        keyField.setText(store.key)
+    }
+
+    private fun saveSettings() {
+        store.relays = relayFields.map { it.text.toString().trim() }.filter { it.isNotEmpty() }
+        store.key = keyField.text.toString().trim()
+    }
+
+    private fun toggle() {
+        if (GtState.status == GtStatus.CONNECTED || GtState.status == GtStatus.CONNECTING) {
+            GtService.stop(this)
+        } else {
+            saveSettings()
+            if (store.relays.isEmpty() || store.key.isEmpty()) {
+                GtState.status = GtStatus.ERROR
+                GtState.message = "Add a relay URL and key first"
+                refresh()
+                return
+            }
+            GtService.start(this)
+        }
+    }
+
+    private fun refresh() {
+        if (!::statusView.isInitialized) return
+        when (GtState.status) {
+            GtStatus.READY -> {
+                statusView.text = "Ready"; statusView.setTextColor(dark)
+                subView.text = "gtun profile · Local proxy · SOCKS5\n127.0.0.1:1080"
+                connectBtn.text = "▶  Connect"
+            }
+            GtStatus.CONNECTING -> {
+                statusView.text = "Connecting…"; statusView.setTextColor(dark)
+                subView.text = "Testing the tunnel with a real fetch…"
+                connectBtn.text = "■  Stop"
+            }
+            GtStatus.CONNECTED -> {
+                statusView.text = "Connected"; statusView.setTextColor(green)
+                val lat = if (GtState.latencyMs >= 0) " · test ${GtState.latencyMs} ms" else ""
+                subView.text = "SOCKS5 127.0.0.1:1080$lat"
+                connectBtn.text = "■  Disconnect"
+            }
+            GtStatus.ERROR -> {
+                statusView.text = "Error"; statusView.setTextColor(Color.parseColor("#DC2626"))
+                subView.text = GtState.message.ifEmpty { "Something went wrong" }
+                connectBtn.text = "▶  Connect"
+            }
+        }
+        val calls = store.callsToday()
+        quotaBar.progress = calls
+        val pct = calls * 100 / 20000
+        val level = when { pct < 50 -> "Normal"; pct < 85 -> "High"; else -> "Critical" }
+        quotaText.text = "$level · $pct%   ·   ${"%,d".format(calls)} / 20,000 calls"
+        val avg = if (GtState.avgRtMs >= 0) "${GtState.avgRtMs} ms" else "—"
+        statsText.text = "Avg round trip: $avg · Connections: ${GtState.connections} · Session calls: ${GtState.callsSession}"
+    }
+}
