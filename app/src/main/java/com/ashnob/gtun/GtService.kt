@@ -65,47 +65,67 @@ class GtService : Service() {
         return START_STICKY
     }
 
-    /** Real test: fetch a page through our own SOCKS5 -> relay -> Worker. */
+    /** Real test: fetch generate_204 through our own SOCKS5 -> relay -> Worker.
+     *  Target must NOT be Cloudflare-fronted (example.com is unreachable by raw
+     *  TCP from a Worker and made a working tunnel look broken). GAS latency is
+     *  ~3s per call and the test needs several round trips, so allow 45s and
+     *  retry once before declaring failure. */
     private fun connectionTest() {
         val t0 = System.currentTimeMillis()
-        try {
-            Socket().use { s ->
-                s.connect(InetSocketAddress("127.0.0.1", 1080), 5000)
-                s.soTimeout = 60000
-                val out = s.getOutputStream(); val input = s.getInputStream()
-                out.write(byteArrayOf(5, 1, 0)); out.flush()
-                readN(input, 2)
-                val host = "example.com".toByteArray(Charsets.UTF_8)
-                out.write(byteArrayOf(5, 1, 0, 3, host.size.toByte()))
-                out.write(host)
-                out.write(byteArrayOf(0, 80)); out.flush()
-                val head = readN(input, 10)
-                if (head[1].toInt() != 0) throw Exception("SOCKS connect failed")
-                out.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n".toByteArray())
-                out.flush()
-                val resp = ByteArray(4096)
-                var total = 0
-                while (total < resp.size) {
-                    val r = input.read(resp, total, resp.size - total)
-                    if (r < 0) break
-                    total += r
-                    if (String(resp, 0, total, Charsets.UTF_8).contains("200")) break
-                }
-                val text = String(resp, 0, total, Charsets.UTF_8)
-                if (!text.contains("200")) throw Exception("Test page did not return 200")
-            }
-            GtState.latencyMs = System.currentTimeMillis() - t0
-            GtState.status = GtStatus.CONNECTED
-            GtState.message = ""
-            updateNotification("Connected · 127.0.0.1:1080")
-        } catch (e: Exception) {
-            if (GtState.status == GtStatus.CONNECTING) {
-                GtState.status = GtStatus.ERROR
-                GtState.message = "Connection test failed: ${e.message}"
-                updateNotification("Connection test failed")
+        var lastError: Exception? = null
+        for (attempt in 1..2) {
+            try {
+                val statusLine = testOnce()
+                GtState.latencyMs = System.currentTimeMillis() - t0
+                GtState.status = GtStatus.CONNECTED
+                GtState.message = ""
+                updateNotification("Connected \u00b7 127.0.0.1:1080")
+                GtState.notifyChange()
+                return
+            } catch (e: Exception) {
+                lastError = e
+                if (GtState.status != GtStatus.CONNECTING) return
             }
         }
+        if (GtState.status == GtStatus.CONNECTING) {
+            GtState.status = GtStatus.ERROR
+            GtState.message = "Connection test failed: ${lastError?.message}"
+            updateNotification("Connection test failed")
+        }
         GtState.notifyChange()
+    }
+
+    private fun testOnce(): String {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", 1080), 5000)
+            s.soTimeout = 45000
+            val out = s.getOutputStream(); val input = s.getInputStream()
+            out.write(byteArrayOf(5, 1, 0)); out.flush()
+            readN(input, 2)
+            val host = "connectivitycheck.gstatic.com".toByteArray(Charsets.UTF_8)
+            out.write(byteArrayOf(5, 1, 0, 3, host.size.toByte()))
+            out.write(host)
+            out.write(byteArrayOf(0, 80)); out.flush()
+            val head = readN(input, 10)
+            if (head[1].toInt() != 0) throw Exception("SOCKS connect failed (rep=${head[1].toInt()})")
+            out.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray())
+            out.flush()
+            val resp = ByteArray(4096)
+            var total = 0
+            while (total < resp.size) {
+                val r = input.read(resp, total, resp.size - total)
+                if (r < 0) break
+                total += r
+                val t = String(resp, 0, total, Charsets.UTF_8)
+                if (t.contains("\r\n\r\n") || t.contains("\n\n")) break
+            }
+            val text = String(resp, 0, total, Charsets.UTF_8)
+            val statusLine = text.lineSequence().firstOrNull()?.trim().orEmpty()
+            if (!statusLine.contains(" 204") && !statusLine.contains(" 200")) {
+                throw Exception(if (statusLine.isEmpty()) "No response from test page ($total bytes)" else "Test page returned: $statusLine")
+            }
+            return statusLine
+        }
     }
 
     private fun readN(input: InputStream, n: Int): ByteArray {
