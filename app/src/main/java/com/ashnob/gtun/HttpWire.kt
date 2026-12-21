@@ -41,6 +41,17 @@ object SniOptions {
     fun label(host: String): String =
         if (host == DIRECT) "script.google.com (direct)" else host
     fun isFronted(host: String): Boolean = host != DIRECT && host in HOSTS
+
+    /** Google relays are Apps Script hosts; anything else (e.g. Vercel)
+     *  must go direct — Google SNI fronting cannot reach it. */
+    fun isGoogleRelay(url: String): Boolean {
+        val host = try { java.net.URL(url).host.lowercase() } catch (e: Exception) { return false }
+        return host == "script.google.com" || host.endsWith(".googleusercontent.com") ||
+            host == "googleusercontent.com"
+    }
+
+    fun useFronting(sni: String, relayUrl: String): Boolean =
+        isFronted(sni) && isGoogleRelay(relayUrl)
     fun normalize(host: String?): String =
         if (host != null && host in HOSTS) host else DEFAULT
 }
