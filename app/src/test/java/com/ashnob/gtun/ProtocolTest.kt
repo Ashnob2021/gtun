@@ -2,6 +2,8 @@ package com.ashnob.gtun
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.fail
 import org.junit.Test
 
 class ProtocolTest {
@@ -104,5 +106,45 @@ class ProtocolTest {
         val probe = pool.pick(60000)
         pool.release(probe)
         assertEquals(0, pool.pick(60000))
+    }
+
+    @Test fun cryptoRoundTrip() {
+        val plain = "{\"s\":\"abc\",\"wait\":1000,\"ops\":[]}"
+        val env = GtCrypto.envelope("test-key-123", GtCrypto.AAD_REQ, plain)
+        assertEquals(plain, GtCrypto.openEnvelope("test-key-123", GtCrypto.AAD_REQ, env))
+    }
+
+    @Test fun cryptoEnvelopeFormatHidesKeyAndPlaintext() {
+        val env = GtCrypto.envelope("super-secret-key", GtCrypto.AAD_REQ, "{\"s\":\"session-xyz\"}")
+        assertTrue(env.startsWith("{\"v\":2,\"n\":\""))
+        assertTrue(env.contains("\",\"c\":\""))
+        assertFalse(env.contains("super-secret-key"))
+        assertFalse(env.contains("session-xyz"))
+        // 12-byte nonce -> 16 base64 chars.
+        val nonce = Regex("\"n\":\"([A-Za-z0-9+/=]+)\"").find(env)!!.groupValues[1]
+        assertEquals(16, nonce.length)
+    }
+
+    @Test fun cryptoWrongKeyFails() {
+        val env = GtCrypto.envelope("right-key", GtCrypto.AAD_RESP, "{\"r\":[]}")
+        try {
+            GtCrypto.openEnvelope("wrong-key", GtCrypto.AAD_RESP, env)
+            fail("wrong key must not decrypt")
+        } catch (e: Exception) { /* GCM tag check */ }
+    }
+
+    @Test fun cryptoWrongDirectionFails() {
+        // A request envelope must never open as a response (AAD separation).
+        val env = GtCrypto.envelope("k", GtCrypto.AAD_REQ, "{\"s\":\"x\"}")
+        try {
+            GtCrypto.openEnvelope("k", GtCrypto.AAD_RESP, env)
+            fail("request must not decrypt as response")
+        } catch (e: Exception) { /* expected */ }
+    }
+
+    @Test fun cryptoNonceIsRandomPerMessage() {
+        val a = GtCrypto.envelope("k", GtCrypto.AAD_REQ, "same")
+        val b = GtCrypto.envelope("k", GtCrypto.AAD_REQ, "same")
+        assertFalse(a == b)
     }
 }

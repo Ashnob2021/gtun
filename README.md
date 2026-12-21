@@ -9,6 +9,10 @@ messaging still works.
 - Proxy only, no VPN/TUN. Point v2rayNG (or any SOCKS5 client) at
   `127.0.0.1:1080`.
 - Enter your relay URL(s) and key in the app. Nothing is embedded.
+- End-to-end encrypted (protocol v2): every relay call is AES-256-GCM
+  encrypted between the app and the Worker (key material is SHA-256 of
+  your key). The key itself is never sent; the Apps Script relay only
+  forwards ciphertext and cannot see destinations or payload.
 - Multiple relays round-robin to spread the Apps Script quota
   (20,000 UrlFetch calls/day per Google account).
 - Relay-call concurrency scales with bytes in flight (1-2 calls for light

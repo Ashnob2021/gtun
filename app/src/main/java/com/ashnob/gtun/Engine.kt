@@ -472,9 +472,14 @@ class Engine(
     }
 
     private fun relayPost(relay: String, ops: JSONArray, wait: Int): JSONObject {
-        val body = JSONObject()
-            .put("k", key).put("s", session).put("wait", wait).put("ops", ops)
-            .toString().toByteArray(Charsets.UTF_8)
+        // Protocol v2: the whole request is AES-256-GCM encrypted with the
+        // user key (SHA-256 of it); the key itself is never sent, so the
+        // Apps Script relay only forwards ciphertext.
+        val plain = JSONObject()
+            .put("s", session).put("wait", wait).put("ops", ops)
+            .toString()
+        val body = GtCrypto.envelope(key, GtCrypto.AAD_REQ, plain)
+            .toByteArray(Charsets.UTF_8)
         val t0 = System.currentTimeMillis()
         var url = relay
         var method = "POST"
@@ -510,8 +515,14 @@ class Engine(
             val rt = System.currentTimeMillis() - t0
             rtSum.addAndGet(rt); val n = rtCount.incrementAndGet()
             GtState.avgRtMs = rtSum.get() / n
+            if (code == 401) throw Exception("Unauthorized: wrong key (worker rejected the encrypted request)")
             if (code !in 200..299) throw Exception("HTTP $code")
-            val json = JSONObject(text)
+            val plainText = try {
+                GtCrypto.openEnvelope(key, GtCrypto.AAD_RESP, text)
+            } catch (e: Exception) {
+                throw Exception("Bad encrypted response (wrong key?)")
+            }
+            val json = JSONObject(plainText)
             if (json.has("e")) throw Exception(json.optString("e"))
             return json
         }
