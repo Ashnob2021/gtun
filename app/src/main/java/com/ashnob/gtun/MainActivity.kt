@@ -391,6 +391,7 @@ class MainActivity : Activity() {
         if (!::statusView.isInitialized) return
         when (GtState.status) {
             GtStatus.READY -> {
+                if (::logView.isInitialized) logView.text = ""
                 statusView.text = "Ready"; statusView.setTextColor(dark)
                 subView.text = "gtun profile · Local proxy · SOCKS5\n127.0.0.1:1080"
                 connectBtn.text = "Connect"
@@ -401,6 +402,7 @@ class MainActivity : Activity() {
                 connectBtn.text = "Stop"
             }
             GtStatus.CONNECTED -> {
+                if (::logView.isInitialized) logView.text = ""
                 statusView.text = "Connected"; statusView.setTextColor(green)
                 val lat = if (GtState.latencyMs >= 0) " · test ${GtState.latencyMs} ms" else ""
                 subView.text = "SOCKS5 127.0.0.1:1080$lat"
