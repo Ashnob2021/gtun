@@ -187,4 +187,42 @@ class ProtocolTest {
         assertEquals("https://script.googleusercontent.com/macros/echo?x=1", resp.header("Location"))
         assertEquals(0, resp.body.size)
     }
+
+    @Test fun relayCodecLegacyDefaultsEnabled() {
+        // Build-17 format: plain URLs, one per line -> all enabled.
+        val entries = RelayCodec.decode("https://script.google.com/macros/s/A/exec\nhttps://script.google.com/macros/s/B/exec")
+        assertEquals(2, entries.size)
+        assertTrue(entries.all { it.enabled })
+    }
+
+    @Test fun relayCodecRoundTripToggle() {
+        val entries = listOf(
+            RelayEntry("https://script.google.com/macros/s/A/exec", false),
+            RelayEntry("https://gtun-relay.vercel.app", true),
+        )
+        assertEquals(entries, RelayCodec.decode(RelayCodec.encode(entries)))
+    }
+
+    @Test fun frontingOnlyForGoogleRelays() {
+        val g = "https://script.google.com/macros/s/A/exec"
+        val v = "https://gtun-relay.vercel.app"
+        assertTrue(SniOptions.useFronting("www.google.com", g))
+        assertFalse(SniOptions.useFronting("www.google.com", v))
+        assertFalse(SniOptions.useFronting(SniOptions.DIRECT, g))
+        assertTrue(SniOptions.isGoogleRelay("https://script.googleusercontent.com/macros/echo"))
+        assertFalse(SniOptions.isGoogleRelay(v))
+        assertFalse(SniOptions.isGoogleRelay("not a url"))
+    }
+
+    @Test fun quotaCountsOnlyEnabledGoogleRelays() {
+        val g = "https://script.google.com/macros/s/A/exec"
+        val v = "https://gtun-relay.vercel.app"
+        assertEquals(60000, QuotaPolicy.googleDailyCap(listOf(g, g, g)))
+        assertEquals(20000, QuotaPolicy.googleDailyCap(listOf(g, v)))
+        assertEquals(0, QuotaPolicy.googleDailyCap(listOf(v)))
+        assertTrue(QuotaPolicy.hasNonGoogle(listOf(g, v)))
+        assertFalse(QuotaPolicy.hasNonGoogle(listOf(g)))
+        assertEquals(50, QuotaPolicy.googlePercent(10000, listOf(g, v)))
+        assertEquals(0, QuotaPolicy.googlePercent(10000, listOf(v)))
+    }
 }
