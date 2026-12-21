@@ -13,6 +13,12 @@ messaging still works.
   encrypted between the app and the Worker (key material is SHA-256 of
   your key). The key itself is never sent; the Apps Script relay only
   forwards ciphertext and cannot see destinations or payload.
+- Selectable Google SNI fronting: pick which Google hostname
+  (www/mail/drive/... .google.com) the network sees as SNI; the relay
+  host travels in the HTTP Host header, including the redirect hop.
+  `script.google.com (direct)` disables fronting. Only Google domains
+  can work (the edge certificate must match the SNI), and the chosen
+  name must resolve in DNS.
 - Multiple relays round-robin to spread the Apps Script quota
   (20,000 UrlFetch calls/day per Google account).
 - Relay-call concurrency scales with bytes in flight (1-2 calls for light

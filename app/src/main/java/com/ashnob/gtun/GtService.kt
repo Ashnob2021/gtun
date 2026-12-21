@@ -50,7 +50,7 @@ class GtService : Service() {
         GtState.callsSession = 0
         GtState.notifyChange()
         try {
-            val eng = Engine(relays, key) { n -> store.addCalls(n) }
+            val eng = Engine(relays, key, store.sni) { n -> store.addCalls(n) }
             engine = eng
             eng.start()
         } catch (e: Exception) {

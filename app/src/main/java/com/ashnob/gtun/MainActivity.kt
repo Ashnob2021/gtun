@@ -17,7 +17,9 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ArrayAdapter
 import android.widget.ProgressBar
+import android.widget.Spinner
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -35,6 +37,7 @@ class MainActivity : Activity() {
     private lateinit var relaysBox: LinearLayout
     private lateinit var keyField: EditText
     private lateinit var keyLockBtn: Button
+    private lateinit var sniSpinner: Spinner
     private val relayFields = mutableListOf<EditText>()
 
     private val green = Color.parseColor("#16A34A")
@@ -106,7 +109,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             addView(text("gtun", 26f, dark, true))
-            addView(text("v0.1.6 · emergency proxy", 12f, gray))
+            addView(text("v0.1.8 · emergency proxy", 12f, gray))
         }
         header.addView(logo); header.addView(titles)
         root.addView(header)
@@ -137,6 +140,36 @@ class MainActivity : Activity() {
             }
         }
         profile.addView(rowOf(keyField, keyLockBtn))
+        profile.addView(text("SNI", 14f, dark, true).apply { setPadding(0, dp(14), 0, 0) })
+        profile.addView(text("Google name shown to the network. Applies on next Connect.", 12f, gray))
+        sniSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                SniOptions.HOSTS.map { SniOptions.label(it) }
+            )
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F9FAFB")); cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#E5E7EB"))
+            }
+            setPopupBackgroundDrawable(GradientDrawable().apply {
+                setColor(Color.WHITE); cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#E5E7EB"))
+            })
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val chosen = SniOptions.HOSTS[position]
+                    if (chosen != store.sni) {
+                        store.sni = chosen
+                        Toast.makeText(this@MainActivity, "SNI: $chosen (applies on next Connect)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        }
+        profile.addView(sniSpinner)
         root.addView(profile)
 
         // Status card
@@ -278,6 +311,7 @@ class MainActivity : Activity() {
     private fun loadSettings() {
         val relays = store.relays
         if (relays.isEmpty()) addRelayField("") else relays.forEach { addRelayField(it) }
+        sniSpinner.setSelection(SniOptions.HOSTS.indexOf(store.sni).coerceAtLeast(0))
         keyField.setText(store.key)
         if (store.key.isNotEmpty()) setLocked(keyField, keyLockBtn, true)
     }

@@ -21,6 +21,11 @@ class Store(ctx: Context) {
         get() = prefs.getString("relays", "")!!.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         set(v) { prefs.edit().putString("relays", v.joinToString("\n")).apply() }
 
+    /** Chosen Google SNI for fronting; script.google.com = direct. */
+    var sni: String
+        get() = SniOptions.normalize(prefs.getString("sni", SniOptions.DEFAULT))
+        set(v) { prefs.edit().putString("sni", SniOptions.normalize(v)).apply() }
+
     var key: String
         get() = decrypt(prefs.getString("key_enc", "") ?: "")
         set(v) { prefs.edit().putString("key_enc", encrypt(v)).apply() }

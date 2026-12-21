@@ -5,6 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
 
 class ProtocolTest {
     @Test fun userAgentIsFullChrome() {
@@ -146,5 +147,44 @@ class ProtocolTest {
         val a = GtCrypto.envelope("k", GtCrypto.AAD_REQ, "same")
         val b = GtCrypto.envelope("k", GtCrypto.AAD_REQ, "same")
         assertFalse(a == b)
+    }
+
+    @Test fun sniOptionsList() {
+        assertEquals(21, SniOptions.HOSTS.size)
+        assertEquals("www.google.com", SniOptions.DEFAULT)
+        assertEquals("www.google.com", SniOptions.HOSTS.first())
+        assertEquals(SniOptions.DIRECT, SniOptions.HOSTS.last())
+        assertTrue(SniOptions.HOSTS.all { it.endsWith(".google.com") })
+        assertEquals(SniOptions.HOSTS.size, SniOptions.HOSTS.toSet().size)
+        assertTrue(SniOptions.isFronted("www.google.com"))
+        assertTrue(SniOptions.isFronted("mail.google.com"))
+        assertFalse(SniOptions.isFronted(SniOptions.DIRECT))
+        assertFalse(SniOptions.isFronted("example.com"))
+        assertEquals("script.google.com (direct)", SniOptions.label(SniOptions.DIRECT))
+        assertEquals("www.google.com", SniOptions.normalize("bogus.example"))
+        assertEquals("drive.google.com", SniOptions.normalize("drive.google.com"))
+    }
+
+    @Test fun httpWireContentLength() {
+        val raw = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"r\":[]}"
+        val resp = HttpWire.readResponse(ByteArrayInputStream(raw.toByteArray()))
+        assertEquals(200, resp.code)
+        assertEquals("{\"r\":[]}", resp.body.toString(Charsets.UTF_8))
+        assertEquals("application/json", resp.header("Content-Type"))
+    }
+
+    @Test fun httpWireChunked() {
+        val raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5;ext=x\r\npedia\r\n0\r\nX-Trailer: 1\r\n\r\n"
+        val resp = HttpWire.readResponse(ByteArrayInputStream(raw.toByteArray()))
+        assertEquals(200, resp.code)
+        assertEquals("Wikipedia", resp.body.toString(Charsets.UTF_8))
+    }
+
+    @Test fun httpWireRedirectLocation() {
+        val raw = "HTTP/1.1 302 Found\r\nLocation: https://script.googleusercontent.com/macros/echo?x=1\r\nContent-Length: 0\r\n\r\n"
+        val resp = HttpWire.readResponse(ByteArrayInputStream(raw.toByteArray()))
+        assertEquals(302, resp.code)
+        assertEquals("https://script.googleusercontent.com/macros/echo?x=1", resp.header("Location"))
+        assertEquals(0, resp.body.size)
     }
 }

@@ -9,8 +9,8 @@ android {
         applicationId = "com.ashnob.gtun"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.1.7"
+        versionCode = 9
+        versionName = "0.1.8"
     }
     signingConfigs {
         // Fixed debug keystore committed to the repo (debug only, public on

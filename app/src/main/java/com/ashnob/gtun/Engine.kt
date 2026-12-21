@@ -191,6 +191,7 @@ class RelayPool(private val size: Int) {
 class Engine(
     private val relays: List<String>,
     private val key: String,
+    private val sni: String = SniOptions.DEFAULT,
     private val onCalls: (Int) -> Unit,
 ) {
     private val session = "app" + (System.currentTimeMillis() % 100000000)
@@ -481,6 +482,31 @@ class Engine(
         val body = GtCrypto.envelope(key, GtCrypto.AAD_REQ, plain)
             .toByteArray(Charsets.UTF_8)
         val t0 = System.currentTimeMillis()
+        val (code, text) = if (SniOptions.isFronted(sni)) {
+            frontedExchange(relay, body)
+        } else {
+            directExchange(relay, body)
+        }
+        onCalls(1)
+        GtState.callsSession += 1
+        GtState.recordCall()
+        val rt = System.currentTimeMillis() - t0
+        rtSum.addAndGet(rt); val n = rtCount.incrementAndGet()
+        GtState.avgRtMs = rtSum.get() / n
+        if (code == 401) throw Exception("Unauthorized: wrong key (worker rejected the encrypted request)")
+        if (code !in 200..299) throw Exception("HTTP $code")
+        val plainText = try {
+            GtCrypto.openEnvelope(key, GtCrypto.AAD_RESP, text)
+        } catch (e: Exception) {
+            throw Exception("Bad encrypted response (wrong key?)")
+        }
+        val json = JSONObject(plainText)
+        if (json.has("e")) throw Exception(json.optString("e"))
+        return json
+    }
+
+    /** Direct mode: plain HTTPS to script.google.com (its own SNI). */
+    private fun directExchange(relay: String, body: ByteArray): Pair<Int, String> {
         var url = relay
         var method = "POST"
         var payload: ByteArray? = body
@@ -509,22 +535,32 @@ class Engine(
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.readBytes()?.toString(Charsets.UTF_8) ?: ""
             conn.disconnect()
-            onCalls(1)
-            GtState.callsSession += 1
-            GtState.recordCall()
-            val rt = System.currentTimeMillis() - t0
-            rtSum.addAndGet(rt); val n = rtCount.incrementAndGet()
-            GtState.avgRtMs = rtSum.get() / n
-            if (code == 401) throw Exception("Unauthorized: wrong key (worker rejected the encrypted request)")
-            if (code !in 200..299) throw Exception("HTTP $code")
-            val plainText = try {
-                GtCrypto.openEnvelope(key, GtCrypto.AAD_RESP, text)
-            } catch (e: Exception) {
-                throw Exception("Bad encrypted response (wrong key?)")
+            return code to text
+        }
+        throw Exception("Too many redirects")
+    }
+
+    /**
+     * Fronted mode: every hop (relay POST and the googleusercontent
+     * redirect GET) goes over raw TLS with the chosen Google SNI and the
+     * real host in the HTTP Host header, so neither script.google.com
+     * nor script.googleusercontent.com appears as SNI. Verified from
+     * server 13: fronted redirect GET returns 200.
+     */
+    private fun frontedExchange(relay: String, body: ByteArray): Pair<Int, String> {
+        var url = URL(relay)
+        var method = "POST"
+        var payload: ByteArray? = body
+        repeat(6) {
+            val resp = FrontedHttp.request(sni, url, method, payload, UA)
+            if (resp.code in intArrayOf(301, 302, 303, 307, 308)) {
+                val loc = resp.header("Location")
+                    ?: throw Exception("HTTP ${resp.code} without Location")
+                url = URL(url, loc)
+                if (resp.code != 307 && resp.code != 308) { method = "GET"; payload = null }
+                return@repeat
             }
-            val json = JSONObject(plainText)
-            if (json.has("e")) throw Exception(json.optString("e"))
-            return json
+            return resp.code to resp.body.toString(Charsets.UTF_8)
         }
         throw Exception("Too many redirects")
     }
