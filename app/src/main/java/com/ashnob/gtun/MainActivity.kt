@@ -20,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.ArrayAdapter
 import android.widget.ProgressBar
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -36,9 +37,10 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var relaysBox: LinearLayout
     private lateinit var keyField: EditText
-    private lateinit var keyLockBtn: Button
+    private lateinit var keyLockBtn: TextView
     private lateinit var sniSpinner: Spinner
-    private val relayFields = mutableListOf<EditText>()
+    private class RelayRow(val field: EditText, val toggle: Switch, val subtitle: TextView)
+    private val relayRows = mutableListOf<RelayRow>()
 
     private val green = Color.parseColor("#16A34A")
     private val dark = Color.parseColor("#111111")
@@ -109,7 +111,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             addView(text("gtun", 26f, dark, true))
-            addView(text("v0.1.8 · emergency proxy", 12f, gray))
+            addView(text("v0.1.9 · emergency proxy", 12f, gray))
         }
         header.addView(logo); header.addView(titles)
         root.addView(header)
@@ -117,16 +119,16 @@ class MainActivity : Activity() {
         // Relay profile card
         val profile = card()
         profile.addView(text("Relay profile", 16f, dark, true))
-        profile.addView(text("Google Apps Script relay URL(s) and key. Add more relays to spread the daily quota.", 12f, gray))
+        profile.addView(text("Relay URL(s) and key. Turn a relay off to keep it saved but unused.", 12f, gray))
         relaysBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         profile.addView(relaysBox)
         val addRelay = text("+ Add relay", 14f, green, true).apply {
             setPadding(0, dp(12), 0, dp(4))
-            setOnClickListener { addRelayField("") }
+            setOnClickListener { addRelayField("", true) }
         }
         profile.addView(addRelay)
         keyField = field("Key", password = true)
-        keyLockBtn = smallBtn("Lock")
+        keyLockBtn = iconBtn("\uD83D\uDD13")
         keyLockBtn.setOnClickListener {
             if (keyField.isEnabled) {
                 if (keyField.text.toString().trim().isEmpty()) { fail("Key is empty - paste the key first"); return@setOnClickListener }
@@ -141,7 +143,7 @@ class MainActivity : Activity() {
         }
         profile.addView(rowOf(keyField, keyLockBtn))
         profile.addView(text("SNI", 14f, dark, true).apply { setPadding(0, dp(14), 0, 0) })
-        profile.addView(text("Google name shown to the network. Applies on next Connect.", 12f, gray))
+        profile.addView(text("Google name shown to the network. Applies to Google relays only; other relays go direct. Next Connect.", 12f, gray))
         sniSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
@@ -236,18 +238,12 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(root) }
     }
 
-    private fun smallBtn(label: String) = Button(this).apply {
-        text = label; textSize = 12f; isAllCaps = false
-        setTextColor(Color.parseColor("#166534"))
-        background = GradientDrawable().apply {
-            setColor(Color.parseColor("#F0FDF4")); cornerRadius = dp(10).toFloat()
-            setStroke(dp(1), Color.parseColor("#BBF7D0"))
-        }
-        layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { topMargin = dp(8); marginStart = dp(6) }
-        setPadding(dp(10), 0, dp(10), 0)
+    private fun iconBtn(glyph: String) = TextView(this).apply {
+        text = glyph; textSize = 17f; gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(44)).apply { marginStart = dp(2) }
     }
 
-    private fun rowOf(f: EditText, vararg btns: Button): LinearLayout {
+    private fun rowOf(f: EditText, vararg btns: View): LinearLayout {
         f.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { topMargin = dp(8) }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -256,30 +252,61 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun setLocked(f: EditText, btn: Button, locked: Boolean) {
+    private fun setLocked(f: EditText, btn: TextView, locked: Boolean) {
         f.isEnabled = !locked
         f.isFocusable = !locked
         f.isFocusableInTouchMode = !locked
         if (locked) f.clearFocus()
-        btn.text = if (locked) "Unlock" else "Lock"
+        btn.text = if (locked) "\uD83D\uDD13" else "\uD83D\uDD12"
+        btn.contentDescription = if (locked) "Unlock" else "Lock"
     }
 
-    private fun addRelayField(value: String) {
-        val f = field("https://script.google.com/macros/s/…/exec")
+    private fun relaySubtitle(url: String, enabled: Boolean): String {
+        val kind = when {
+            url.isBlank() -> "Relay"
+            SniOptions.isGoogleRelay(url) -> "Google relay"
+            url.contains("vercel.app") -> "Vercel relay"
+            else -> "Relay"
+        }
+        return "$kind \u00B7 ${if (enabled) "on" else "off"}"
+    }
+
+    private fun addRelayField(value: String, enabled: Boolean) {
+        val f = field("https://script.google.com/macros/s/\u2026/exec")
+        f.isSingleLine = true
+        f.ellipsize = android.text.TextUtils.TruncateAt.END
+        val subtitle = text(relaySubtitle(value, enabled), 11f, green)
+        val toggle = Switch(this).apply {
+            isChecked = enabled
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }
+        }
+        val rowRef = arrayOfNulls<RelayRow>(1)
         f.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) { refresh() }
+            override fun afterTextChanged(s: Editable?) {
+                subtitle.text = relaySubtitle(s.toString().trim(), toggle.isChecked); refresh()
+            }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
         f.setText(value)
-        val lockBtn = smallBtn("Lock")
-        val delBtn = smallBtn("Delete").apply { setTextColor(Color.parseColor("#DC2626")) }
-        val row = rowOf(f, lockBtn, delBtn)
+        toggle.setOnCheckedChangeListener { _, checked ->
+            subtitle.text = relaySubtitle(f.text.toString().trim(), checked)
+            saveSettings(); refresh()
+            Toast.makeText(this, if (checked) "Relay on" else "Relay off (kept saved)", Toast.LENGTH_SHORT).show()
+        }
+        val lockBtn = iconBtn("\uD83D\uDD13")
+        val delBtn = iconBtn("\uD83D\uDDD1").apply { setTextColor(Color.parseColor("#DC2626")); contentDescription = "Delete" }
+        val top = rowOf(f, toggle, lockBtn, delBtn)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(top)
+            addView(subtitle.apply { setPadding(dp(2), dp(2), 0, dp(6)) })
+        }
         lockBtn.setOnClickListener {
             if (f.isEnabled) {
                 val v = f.text.toString().trim()
-                if (v.isEmpty() || !v.startsWith("https://") || v.contains("…")) {
-                    fail("Relay URL looks incomplete - paste the full https://.../exec URL first")
+                if (v.isEmpty() || !v.startsWith("https://") || v.contains("\u2026")) {
+                    fail("Relay URL looks incomplete - paste the full https://... URL first")
                     return@setOnClickListener
                 }
                 setLocked(f, lockBtn, true); saveSettings(); refresh()
@@ -296,28 +323,32 @@ class MainActivity : Activity() {
                 .setMessage("This relay will be removed from the profile.")
                 .setPositiveButton("Delete") { _, _ ->
                     relaysBox.removeView(row)
-                    relayFields.remove(f)
-                    if (relayFields.isEmpty()) addRelayField("")
+                    rowRef[0]?.let { relayRows.remove(it) }
+                    if (relayRows.isEmpty()) addRelayField("", true)
                     saveSettings(); refresh()
                 }
                 .setNegativeButton("Cancel", null).show()
         }
-        relayFields.add(f)
+        val rr = RelayRow(f, toggle, subtitle)
+        rowRef[0] = rr
+        relayRows.add(rr)
         relaysBox.addView(row)
         // Saved relays start locked so an accidental touch cannot change a character.
         if (value.isNotEmpty()) setLocked(f, lockBtn, true)
     }
 
     private fun loadSettings() {
-        val relays = store.relays
-        if (relays.isEmpty()) addRelayField("") else relays.forEach { addRelayField(it) }
+        val entries = store.relayEntries
+        if (entries.isEmpty()) addRelayField("", true) else entries.forEach { addRelayField(it.url, it.enabled) }
         sniSpinner.setSelection(SniOptions.HOSTS.indexOf(store.sni).coerceAtLeast(0))
         keyField.setText(store.key)
         if (store.key.isNotEmpty()) setLocked(keyField, keyLockBtn, true)
     }
 
     private fun saveSettings() {
-        store.relays = relayFields.map { it.text.toString().trim() }.filter { it.isNotEmpty() }
+        store.relayEntries = relayRows.map {
+            RelayEntry(it.field.text.toString().trim(), it.toggle.isChecked)
+        }.filter { it.url.isNotEmpty() }
         store.key = keyField.text.toString().trim()
     }
 
@@ -336,10 +367,13 @@ class MainActivity : Activity() {
                 GtService.stop(this)
                 return
             }
-            val relays = relayFields.map { it.text.toString().trim() }.filter { it.isNotEmpty() }
+            val allRelays = relayRows.map { it.field.text.toString().trim() }.filter { it.isNotEmpty() }
+            val relays = relayRows.filter { it.toggle.isChecked }
+                .map { it.field.text.toString().trim() }.filter { it.isNotEmpty() }
             val key = keyField.text.toString().trim()
-            if (relays.isEmpty()) { fail("Relay URL is empty - paste the Apps Script /exec URL in the first field"); return }
-            if (relays.any { !it.startsWith("https://") || it.contains("…") }) { fail("Relay URL looks incomplete - paste the full https://.../exec URL"); return }
+            if (allRelays.isEmpty()) { fail("Relay URL is empty - paste the relay URL in the first field"); return }
+            if (relays.isEmpty()) { fail("All relays are off - turn at least one relay on"); return }
+            if (relays.any { !it.startsWith("https://") || it.contains("…") }) { fail("Relay URL looks incomplete - paste the full https://... URL"); return }
             if (key.isEmpty()) { fail("Key is empty - paste the key in the second field"); return }
             saveSettings()
             logView.setTextColor(gray)
@@ -380,14 +414,23 @@ class MainActivity : Activity() {
             }
         }
         val calls = store.callsToday()
-        val relayCount = relayFields.count { it.text.toString().trim().isNotEmpty() }
-            .takeIf { it > 0 } ?: store.relays.size
-        val cap = QuotaPolicy.dailyCap(relayCount)
-        quotaBar.max = cap
-        quotaBar.progress = minOf(calls, cap)
-        val pct = QuotaPolicy.percent(calls, relayCount)
-        val level = when { pct < 50 -> "Normal"; pct < 85 -> "High"; else -> "Critical" }
-        quotaText.text = "$level · $pct%   ·   ${"%,d".format(calls)} / ${"%,d".format(cap)} calls"
+        val enabledRelays = relayRows.filter { it.toggle.isChecked }
+            .map { it.field.text.toString().trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { store.relays }
+        val cap = QuotaPolicy.googleDailyCap(enabledRelays)
+        if (cap > 0) {
+            quotaBar.max = cap
+            quotaBar.progress = minOf(calls, cap)
+            val pct = QuotaPolicy.googlePercent(calls, enabledRelays)
+            val level = when { pct < 50 -> "Normal"; pct < 85 -> "High"; else -> "Critical" }
+            val extra = if (QuotaPolicy.hasNonGoogle(enabledRelays)) "  \u00B7  non-Google relay separate" else ""
+            quotaText.text = "$level \u00B7 $pct%   \u00B7   ${"%,d".format(calls)} / ${"%,d".format(cap)} Google calls$extra"
+        } else {
+            // Only non-Google relays on: no 20,000/day Google cap applies.
+            quotaBar.max = maxOf(calls, 1)
+            quotaBar.progress = calls
+            quotaText.text = "${"%,d".format(calls)} calls today \u00B7 no Google quota (non-Google relay)"
+        }
         val avg = if (GtState.avgRtMs >= 0) "${GtState.avgRtMs} ms" else "—"
         statsText.text = "Avg round trip: $avg · Connections: ${GtState.connections} · Session calls: ${GtState.callsSession} · ${GtState.callsPerMin()} calls/min"
         if (::relayStatusText.isInitialized) {
