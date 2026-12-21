@@ -12,9 +12,14 @@ class ProtocolTest {
     }
 
     @Test fun quotaMath() {
-        assertEquals(0, 0 * 100 / 20000)
-        assertEquals(50, 10000 * 100 / 20000)
-        assertEquals(100, 20000 * 100 / 20000)
+        // Cap scales with configured relays: 20,000 calls per Google account.
+        assertEquals(20000, QuotaPolicy.dailyCap(0))
+        assertEquals(20000, QuotaPolicy.dailyCap(1))
+        assertEquals(40000, QuotaPolicy.dailyCap(2))
+        assertEquals(60000, QuotaPolicy.dailyCap(3))
+        assertEquals(0, QuotaPolicy.percent(0, 2))
+        assertEquals(50, QuotaPolicy.percent(20000, 2))
+        assertEquals(100, QuotaPolicy.percent(40000, 2))
     }
 
     @Test fun pollPolicyLightTrafficStaysCheap() {
