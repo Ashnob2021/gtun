@@ -30,7 +30,8 @@ class GtService : Service() {
         val key = store.key
         if (relays.isEmpty() || key.isEmpty()) {
             GtState.status = GtStatus.ERROR
-            GtState.message = "Add a relay URL and key first"
+            GtState.message = if (store.relayEntries.isNotEmpty() && relays.isEmpty())
+                "All relays are off - turn at least one relay on" else "Add a relay URL and key first"
             GtState.notifyChange()
             stopSelf()
             return START_NOT_STICKY
