@@ -2,6 +2,7 @@ package com.ashnob.gtun
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -33,6 +34,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var relaysBox: LinearLayout
     private lateinit var keyField: EditText
+    private lateinit var keyLockBtn: Button
     private val relayFields = mutableListOf<EditText>()
 
     private val green = Color.parseColor("#16A34A")
@@ -104,7 +106,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             addView(text("gtun", 26f, dark, true))
-            addView(text("v0.1.5 · emergency proxy", 12f, gray))
+            addView(text("v0.1.6 · emergency proxy", 12f, gray))
         }
         header.addView(logo); header.addView(titles)
         root.addView(header)
@@ -121,7 +123,20 @@ class MainActivity : Activity() {
         }
         profile.addView(addRelay)
         keyField = field("Key", password = true)
-        profile.addView(keyField)
+        keyLockBtn = smallBtn("Lock")
+        keyLockBtn.setOnClickListener {
+            if (keyField.isEnabled) {
+                if (keyField.text.toString().trim().isEmpty()) { fail("Key is empty - paste the key first"); return@setOnClickListener }
+                setLocked(keyField, keyLockBtn, true); saveSettings()
+                Toast.makeText(this, "Key locked", Toast.LENGTH_SHORT).show()
+            } else {
+                AlertDialog.Builder(this).setTitle("Unlock key?")
+                    .setMessage("The key field will become editable.")
+                    .setPositiveButton("Unlock") { _, _ -> setLocked(keyField, keyLockBtn, false) }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        }
+        profile.addView(rowOf(keyField, keyLockBtn))
         root.addView(profile)
 
         // Status card
@@ -188,6 +203,34 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(root) }
     }
 
+    private fun smallBtn(label: String) = Button(this).apply {
+        text = label; textSize = 12f; isAllCaps = false
+        setTextColor(Color.parseColor("#166534"))
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor("#F0FDF4")); cornerRadius = dp(10).toFloat()
+            setStroke(dp(1), Color.parseColor("#BBF7D0"))
+        }
+        layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { topMargin = dp(8); marginStart = dp(6) }
+        setPadding(dp(10), 0, dp(10), 0)
+    }
+
+    private fun rowOf(f: EditText, vararg btns: Button): LinearLayout {
+        f.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { topMargin = dp(8) }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(f); btns.forEach { addView(it) }
+        }
+    }
+
+    private fun setLocked(f: EditText, btn: Button, locked: Boolean) {
+        f.isEnabled = !locked
+        f.isFocusable = !locked
+        f.isFocusableInTouchMode = !locked
+        if (locked) f.clearFocus()
+        btn.text = if (locked) "Unlock" else "Lock"
+    }
+
     private fun addRelayField(value: String) {
         val f = field("https://script.google.com/macros/s/…/exec")
         f.addTextChangedListener(object : TextWatcher {
@@ -196,14 +239,47 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
         f.setText(value)
+        val lockBtn = smallBtn("Lock")
+        val delBtn = smallBtn("Delete").apply { setTextColor(Color.parseColor("#DC2626")) }
+        val row = rowOf(f, lockBtn, delBtn)
+        lockBtn.setOnClickListener {
+            if (f.isEnabled) {
+                val v = f.text.toString().trim()
+                if (v.isEmpty() || !v.startsWith("https://") || v.contains("…")) {
+                    fail("Relay URL looks incomplete - paste the full https://.../exec URL first")
+                    return@setOnClickListener
+                }
+                setLocked(f, lockBtn, true); saveSettings(); refresh()
+                Toast.makeText(this, "Relay locked", Toast.LENGTH_SHORT).show()
+            } else {
+                AlertDialog.Builder(this).setTitle("Unlock relay?")
+                    .setMessage("This relay field will become editable.")
+                    .setPositiveButton("Unlock") { _, _ -> setLocked(f, lockBtn, false) }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        }
+        delBtn.setOnClickListener {
+            AlertDialog.Builder(this).setTitle("Delete relay?")
+                .setMessage("This relay will be removed from the profile.")
+                .setPositiveButton("Delete") { _, _ ->
+                    relaysBox.removeView(row)
+                    relayFields.remove(f)
+                    if (relayFields.isEmpty()) addRelayField("")
+                    saveSettings(); refresh()
+                }
+                .setNegativeButton("Cancel", null).show()
+        }
         relayFields.add(f)
-        relaysBox.addView(f)
+        relaysBox.addView(row)
+        // Saved relays start locked so an accidental touch cannot change a character.
+        if (value.isNotEmpty()) setLocked(f, lockBtn, true)
     }
 
     private fun loadSettings() {
         val relays = store.relays
         if (relays.isEmpty()) addRelayField("") else relays.forEach { addRelayField(it) }
         keyField.setText(store.key)
+        if (store.key.isNotEmpty()) setLocked(keyField, keyLockBtn, true)
     }
 
     private fun saveSettings() {
