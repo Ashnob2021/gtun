@@ -18,6 +18,14 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class GtStatus { READY, CONNECTING, CONNECTED, ERROR }
 
+/** Daily Apps Script quota: 20,000 UrlFetch calls per Google account,
+ *  so the cap scales with the number of configured relays. */
+object QuotaPolicy {
+    const val CALLS_PER_RELAY = 20000
+    fun dailyCap(relayCount: Int): Int = maxOf(1, relayCount) * CALLS_PER_RELAY
+    fun percent(calls: Int, relayCount: Int): Int = calls * 100 / dailyCap(relayCount)
+}
+
 object GtState {
     @Volatile var status: GtStatus = GtStatus.READY
     @Volatile var message: String = ""
