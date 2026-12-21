@@ -166,7 +166,7 @@ class ProtocolTest {
     }
 
     @Test fun httpWireContentLength() {
-        val raw = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"r\":[]}"
+        val raw = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{\"r\":[]}"
         val resp = HttpWire.readResponse(ByteArrayInputStream(raw.toByteArray()))
         assertEquals(200, resp.code)
         assertEquals("{\"r\":[]}", resp.body.toString(Charsets.UTF_8))
