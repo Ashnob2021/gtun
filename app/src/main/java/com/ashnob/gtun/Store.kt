@@ -17,9 +17,15 @@ import javax.crypto.spec.GCMParameterSpec
 class Store(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("gtun", Context.MODE_PRIVATE)
 
-    var relays: List<String>
-        get() = prefs.getString("relays", "")!!.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        set(v) { prefs.edit().putString("relays", v.joinToString("\n")).apply() }
+    /** All saved relays with their on/off state. Legacy plain lines
+     *  (build-17 and earlier) decode as enabled, so existing relays,
+     *  key and settings survive the upgrade untouched. */
+    var relayEntries: List<RelayEntry>
+        get() = RelayCodec.decode(prefs.getString("relays", "") ?: "")
+        set(v) { prefs.edit().putString("relays", RelayCodec.encode(v)).apply() }
+
+    /** Enabled relay URLs only — what the engine may use. */
+    val relays: List<String> get() = relayEntries.filter { it.enabled }.map { it.url }
 
     /** Chosen Google SNI for fronting; script.google.com = direct. */
     var sni: String
@@ -75,4 +81,23 @@ class Store(ctx: Context) {
             String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
         } catch (e: Exception) { "" }
     }
+}
+
+data class RelayEntry(val url: String, val enabled: Boolean = true)
+
+/** One relay per line: "1\t<url>" enabled, "0\t<url>" disabled.
+ *  A line without the prefix is the legacy format and means enabled. */
+object RelayCodec {
+    fun encode(entries: List<RelayEntry>): String =
+        entries.filter { it.url.isNotBlank() }
+            .joinToString("\n") { (if (it.enabled) "1\t" else "0\t") + it.url.trim() }
+
+    fun decode(raw: String): List<RelayEntry> =
+        raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.map { line ->
+            when {
+                line.startsWith("1\t") -> RelayEntry(line.substring(2).trim(), true)
+                line.startsWith("0\t") -> RelayEntry(line.substring(2).trim(), false)
+                else -> RelayEntry(line, true)
+            }
+        }.filter { it.url.isNotEmpty() }
 }
