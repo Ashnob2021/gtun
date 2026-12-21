@@ -8,7 +8,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -102,7 +104,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             addView(text("gtun", 26f, dark, true))
-            addView(text("v0.1.4 · emergency proxy", 12f, gray))
+            addView(text("v0.1.5 · emergency proxy", 12f, gray))
         }
         header.addView(logo); header.addView(titles)
         root.addView(header)
@@ -188,6 +190,11 @@ class MainActivity : Activity() {
 
     private fun addRelayField(value: String) {
         val f = field("https://script.google.com/macros/s/…/exec")
+        f.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) { refresh() }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
         f.setText(value)
         relayFields.add(f)
         relaysBox.addView(f)
@@ -263,10 +270,14 @@ class MainActivity : Activity() {
             }
         }
         val calls = store.callsToday()
-        quotaBar.progress = calls
-        val pct = calls * 100 / 20000
+        val relayCount = relayFields.count { it.text.toString().trim().isNotEmpty() }
+            .takeIf { it > 0 } ?: store.relays.size
+        val cap = QuotaPolicy.dailyCap(relayCount)
+        quotaBar.max = cap
+        quotaBar.progress = minOf(calls, cap)
+        val pct = QuotaPolicy.percent(calls, relayCount)
         val level = when { pct < 50 -> "Normal"; pct < 85 -> "High"; else -> "Critical" }
-        quotaText.text = "$level · $pct%   ·   ${"%,d".format(calls)} / 20,000 calls"
+        quotaText.text = "$level · $pct%   ·   ${"%,d".format(calls)} / ${"%,d".format(cap)} calls"
         val avg = if (GtState.avgRtMs >= 0) "${GtState.avgRtMs} ms" else "—"
         statsText.text = "Avg round trip: $avg · Connections: ${GtState.connections} · Session calls: ${GtState.callsSession} · ${GtState.callsPerMin()} calls/min"
         if (::relayStatusText.isInitialized) {
