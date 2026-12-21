@@ -25,6 +25,7 @@ object GtState {
     @Volatile var connections: Int = 0
     @Volatile var callsSession: Int = 0
     @Volatile var avgRtMs: Long = -1
+    @Volatile var relayStatus: List<String> = emptyList()
     private val callTimes = ArrayDeque<Long>()
     @Synchronized fun recordCall() {
         val now = System.currentTimeMillis()
@@ -91,12 +92,93 @@ object PollPolicy {
     }
 }
 
+
+/**
+ * Per-relay health for failover. Healthy relays are used round-robin. A
+ * failed relay (HTTP error, quota error, timeout, invalid response) goes
+ * into cooldown: 1 min, doubling per consecutive failure to max 15 min.
+ * Calls go only to healthy relays. When a cooldown expires the relay is
+ * half-open: exactly one probe call is allowed through; success restores
+ * it (backoff reset), failure re-cools it with the doubled backoff. If
+ * every relay is down, pick() returns -1 and workers wait instead of
+ * hammering dead relays or dropping ops.
+ */
+class RelayPool(private val size: Int) {
+    private val cooldownUntil = LongArray(size)
+    private val backoffMs = LongArray(size) { INITIAL_BACKOFF_MS }
+    private val failures = IntArray(size)
+    private var rr = 0
+    private var probing = -1
+
+    @Synchronized fun pick(now: Long): Int {
+        // Healthy (never failed, or recovered): round-robin.
+        for (k in 0 until size) {
+            val i = (rr + k) % size
+            if (cooldownUntil[i] == 0L) { rr = (i + 1) % size; return i }
+        }
+        // Half-open: cooldown expired, allow a single probe.
+        if (probing < 0) {
+            for (k in 0 until size) {
+                val i = (rr + k) % size
+                if (cooldownUntil[i] in 1..now) {
+                    probing = i; rr = (i + 1) % size; return i
+                }
+            }
+        }
+        return -1
+    }
+
+    /** Give back a picked relay without using it (e.g. poll slot denied). */
+    @Synchronized fun release(i: Int) { if (probing == i) probing = -1 }
+
+    @Synchronized fun onSuccess(i: Int) {
+        cooldownUntil[i] = 0L
+        backoffMs[i] = INITIAL_BACKOFF_MS
+        failures[i] = 0
+        if (probing == i) probing = -1
+    }
+
+    @Synchronized fun onFailure(i: Int, now: Long) {
+        cooldownUntil[i] = now + backoffMs[i]
+        backoffMs[i] = minOf(backoffMs[i] * 2, MAX_BACKOFF_MS)
+        failures[i]++
+        if (probing == i) probing = -1
+    }
+
+    @Synchronized fun healthyCount(now: Long): Int =
+        (0 until size).count { cooldownUntil[it] == 0L || cooldownUntil[it] <= now }
+
+    /** Ms until the soonest cooldown expires; 500 if a probe is in flight. */
+    @Synchronized fun nextRetryInMs(now: Long): Long {
+        if (probing >= 0) return 500L
+        val soonest = (0 until size).minOfOrNull { cooldownUntil[it] } ?: return 500L
+        return maxOf(200L, soonest - now)
+    }
+
+    @Synchronized fun cooldownRemainingMs(i: Int, now: Long): Long =
+        maxOf(0L, cooldownUntil[i] - now)
+
+    @Synchronized fun status(now: Long): List<String> = (0 until size).map { i ->
+        when {
+            cooldownUntil[i] == 0L -> "Relay ${i + 1}: healthy"
+            probing == i -> "Relay ${i + 1}: probing"
+            cooldownUntil[i] <= now -> "Relay ${i + 1}: half-open"
+            else -> "Relay ${i + 1}: cooldown ${(cooldownUntil[i] - now + 999) / 1000}s"
+        }
+    }
+
+    companion object {
+        const val INITIAL_BACKOFF_MS = 60_000L
+        const val MAX_BACKOFF_MS = 900_000L
+    }
+}
+
 /**
  * gtun client engine: local SOCKS5 (127.0.0.1:1080) whose TCP connections are
  * batched as JSON ops to the relay (Google Apps Script -> Cloudflare Worker ->
  * Durable Object holding real sockets). Kotlin port of gtun_client.py:
  * K=8 overlapping relay calls, per-connection sequence numbers both ways,
- * adaptive polling, round-robin across relays.
+ * adaptive polling, round-robin across healthy relays with failover.
  */
 class Engine(
     private val relays: List<String>,
@@ -108,7 +190,9 @@ class Engine(
     private var server: ServerSocket? = null
     private val conns = ConcurrentHashMap<Int, Conn>()
     private val nextId = AtomicInteger(1)
-    private val relayCounter = AtomicInteger(0)
+    private val pool = RelayPool(relays.size)
+    private val retryOps = ArrayDeque<JSONObject>()
+    private val retryLock = Object()
     private val inFlight = AtomicInteger(0)
     private val pollInFlight = AtomicInteger(0)
     private val slotLock = Object()
@@ -134,6 +218,7 @@ class Engine(
         if (!running.compareAndSet(false, true)) return
         val srv = ServerSocket(1080, 128, InetAddress.getByName("127.0.0.1"))
         server = srv
+        publishRelayStatus()
         repeat(8) { idx -> Thread({ batchWorker(idx) }, "gtun-batch-$idx").apply { isDaemon = true }.start() }
         Thread({
             while (running.get()) {
@@ -151,6 +236,7 @@ class Engine(
         conns.values.forEach { try { it.sock.close() } catch (_: Exception) {} }
         conns.clear()
         GtState.connections = 0
+        GtState.relayStatus = emptyList()
     }
 
     // ---------- SOCKS5 (CONNECT only) ----------
@@ -208,8 +294,16 @@ class Engine(
     }
 
     // ---------- relay batching ----------
+    private fun publishRelayStatus() {
+        GtState.relayStatus = pool.status(System.currentTimeMillis())
+        GtState.notifyChange()
+    }
+
     private fun takeOps(): JSONArray {
         val ops = JSONArray()
+        synchronized(retryLock) {
+            while (retryOps.isNotEmpty()) ops.put(retryOps.removeFirst())
+        }
         for (cn in conns.values) {
             val op = JSONObject()
             op.put("c", cn.id)
@@ -287,6 +381,15 @@ class Engine(
                 else { inFlight.incrementAndGet(); true }
             }
             if (!reserved) { synchronized(lock) { lock.wait(150) }; continue }
+            val relayIdx = pool.pick(System.currentTimeMillis())
+            if (relayIdx < 0) {
+                // All relays in cooldown (or a half-open probe is in
+                // flight): wait without claiming ops, so nothing is lost.
+                inFlight.decrementAndGet()
+                publishRelayStatus()
+                Thread.sleep(minOf(pool.nextRetryInMs(System.currentTimeMillis()), 2000L))
+                continue
+            }
             var ops = takeOps()
             val isPoll = ops.length() == 0
             if (isPoll) {
@@ -295,6 +398,7 @@ class Engine(
                     else { pollInFlight.incrementAndGet(); true }
                 }
                 if (!pollReserved) {
+                    pool.release(relayIdx)
                     inFlight.decrementAndGet()
                     synchronized(lock) { lock.wait(200) }; continue
                 }
@@ -331,17 +435,27 @@ class Engine(
                 }
                 else -> PollPolicy.pollWaitMs(pending, down10s, active, idleStreak.getAndIncrement())
             }
-            val relay = relays[(relayCounter.getAndIncrement() and Int.MAX_VALUE) % relays.size]
+            val relay = relays[relayIdx]
             try {
                 val got = deliver(relayPost(relay, ops, wait))
+                pool.onSuccess(relayIdx)
+                publishRelayStatus()
                 if (!got) Thread.sleep(PollPolicy.emptyPauseMs(pendingBytes(), downBytes10s()))
             } catch (e: Exception) {
-                if (GtState.status == GtStatus.CONNECTING) {
-                    GtState.status = GtStatus.ERROR
-                    GtState.message = e.message ?: "Relay error"
-                    GtState.notifyChange()
+                // Failover: cool this relay down and requeue the ops with
+                // their original seq numbers. The Worker buffers ops by
+                // seq per connection, so a requeued op still applies in
+                // order ahead of newer buffered ops. (If the request had
+                // actually reached the Worker and only the response was
+                // lost, the op may apply twice; that is the loss-vs-
+                // duplicate tradeoff until the Worker dedups by seq.)
+                pool.onFailure(relayIdx, System.currentTimeMillis())
+                if (ops.length() > 0) synchronized(retryLock) {
+                    for (i in ops.length() - 1 downTo 0) retryOps.addFirst(ops.getJSONObject(i))
                 }
-                Thread.sleep(1000)
+                publishRelayStatus()
+                synchronized(lock) { lock.notifyAll() }
+                Thread.sleep(if (pool.healthyCount(System.currentTimeMillis()) > 0) 200 else 1000)
             } finally {
                 inFlight.decrementAndGet()
                 if (isPoll) pollInFlight.decrementAndGet()

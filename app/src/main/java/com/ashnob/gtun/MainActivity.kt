@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var quotaBar: ProgressBar
     private lateinit var quotaText: TextView
     private lateinit var statsText: TextView
+    private lateinit var relayStatusText: TextView
     private lateinit var logView: TextView
     private lateinit var relaysBox: LinearLayout
     private lateinit var keyField: EditText
@@ -101,7 +102,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, 0, 0)
             addView(text("gtun", 26f, dark, true))
-            addView(text("v0.1.3 · emergency proxy", 12f, gray))
+            addView(text("v0.1.4 · emergency proxy", 12f, gray))
         }
         header.addView(logo); header.addView(titles)
         root.addView(header)
@@ -160,6 +161,8 @@ class MainActivity : Activity() {
         quota.addView(quotaText)
         statsText = text("Latency: — · Connections: 0", 12f, gray).apply { setPadding(0, dp(6), 0, 0) }
         quota.addView(statsText)
+        relayStatusText = text("", 12f, gray).apply { setPadding(0, dp(6), 0, 0) }
+        quota.addView(relayStatusText)
         status.addView(quota)
         root.addView(status)
 
@@ -266,5 +269,9 @@ class MainActivity : Activity() {
         quotaText.text = "$level · $pct%   ·   ${"%,d".format(calls)} / 20,000 calls"
         val avg = if (GtState.avgRtMs >= 0) "${GtState.avgRtMs} ms" else "—"
         statsText.text = "Avg round trip: $avg · Connections: ${GtState.connections} · Session calls: ${GtState.callsSession} · ${GtState.callsPerMin()} calls/min"
+        if (::relayStatusText.isInitialized) {
+            relayStatusText.text = GtState.relayStatus.joinToString("\n")
+            relayStatusText.visibility = if (GtState.relayStatus.isEmpty()) View.GONE else View.VISIBLE
+        }
     }
 }

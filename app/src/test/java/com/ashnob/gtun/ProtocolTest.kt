@@ -38,4 +38,66 @@ class ProtocolTest {
         assertEquals(8, PollPolicy.maxInFlight(pending = 0, down10s = 300000, active = true))
         assertEquals(4, PollPolicy.maxInFlight(pending = 40000, down10s = 0, active = true))
     }
+
+    @Test fun relayPoolRoundRobinHealthy() {
+        val pool = RelayPool(3)
+        assertEquals(0, pool.pick(0))
+        assertEquals(1, pool.pick(0))
+        assertEquals(2, pool.pick(0))
+        assertEquals(0, pool.pick(0))
+    }
+
+    @Test fun relayPoolFailureCoolsDownAndFailsOver() {
+        val pool = RelayPool(2)
+        val first = pool.pick(0)
+        pool.onFailure(first, 0)
+        // Only the other relay is picked during the 1-minute cooldown.
+        repeat(4) { assertEquals(1 - first, pool.pick(1000)) }
+        assertEquals(59000L, pool.cooldownRemainingMs(first, 1000))
+        assertTrue(pool.status(1000)[first].contains("cooldown"))
+    }
+
+    @Test fun relayPoolBackoffDoublesAndCaps() {
+        val pool = RelayPool(1)
+        var now = 0L
+        val expected = listOf(60000L, 120000L, 240000L, 480000L, 900000L, 900000L)
+        for (backoff in expected) {
+            assertEquals(0, pool.pick(now)) // healthy or half-open probe
+            pool.onFailure(0, now)
+            assertEquals(backoff, pool.cooldownRemainingMs(0, now))
+            assertEquals(-1, pool.pick(now + 1)) // all down: wait, no hammering
+            now += backoff // cooldown expires -> half-open
+        }
+    }
+
+    @Test fun relayPoolHalfOpenSingleProbe() {
+        val pool = RelayPool(2)
+        pool.onFailure(0, 0)
+        pool.onFailure(1, 0)
+        assertEquals(-1, pool.pick(1000))
+        val probe = pool.pick(60000)
+        assertTrue(probe in 0..1)
+        assertEquals(-1, pool.pick(60000)) // second probe not allowed
+        pool.onSuccess(probe)
+        // Recovered relay is healthy again and gets picked.
+        assertTrue(pool.status(60000)[probe].contains("healthy"))
+        assertEquals(probe, pool.pick(60000))
+    }
+
+    @Test fun relayPoolSuccessResetsBackoff() {
+        val pool = RelayPool(1)
+        pool.onFailure(0, 0)
+        assertEquals(0, pool.pick(60000))
+        pool.onSuccess(0)
+        pool.onFailure(0, 70000)
+        assertEquals(60000L, pool.cooldownRemainingMs(0, 70000))
+    }
+
+    @Test fun relayPoolReleaseReturnsProbe() {
+        val pool = RelayPool(1)
+        pool.onFailure(0, 0)
+        val probe = pool.pick(60000)
+        pool.release(probe)
+        assertEquals(0, pool.pick(60000))
+    }
 }
