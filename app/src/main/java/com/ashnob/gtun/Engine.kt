@@ -24,6 +24,18 @@ object QuotaPolicy {
     const val CALLS_PER_RELAY = 20000
     fun dailyCap(relayCount: Int): Int = maxOf(1, relayCount) * CALLS_PER_RELAY
     fun percent(calls: Int, relayCount: Int): Int = calls * 100 / dailyCap(relayCount)
+
+    /** Only enabled Google relays carry the 20,000/day Apps Script quota.
+     *  A Vercel (or other) relay has its own separate limits, so it adds
+     *  nothing to this cap; 0 means no Google quota applies at all. */
+    fun googleDailyCap(enabledRelays: List<String>): Int =
+        enabledRelays.count { SniOptions.isGoogleRelay(it) } * CALLS_PER_RELAY
+    fun hasNonGoogle(enabledRelays: List<String>): Boolean =
+        enabledRelays.any { !SniOptions.isGoogleRelay(it) }
+    fun googlePercent(calls: Int, enabledRelays: List<String>): Int {
+        val cap = googleDailyCap(enabledRelays)
+        return if (cap == 0) 0 else calls * 100 / cap
+    }
 }
 
 object GtState {
@@ -482,7 +494,7 @@ class Engine(
         val body = GtCrypto.envelope(key, GtCrypto.AAD_REQ, plain)
             .toByteArray(Charsets.UTF_8)
         val t0 = System.currentTimeMillis()
-        val (code, text) = if (SniOptions.isFronted(sni)) {
+        val (code, text) = if (SniOptions.useFronting(sni, relay)) {
             frontedExchange(relay, body)
         } else {
             directExchange(relay, body)
